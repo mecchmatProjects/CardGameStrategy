@@ -5,10 +5,14 @@ import cardgames.analytics.CrossFamilyAnalysisController;
 import cardgames.poker.PokerAnalyticsEngine;
 import cardgames.preferans.PreferansAnalyzer;
 import cardgames.solitaire.SolitaireAnalyzer;
+import cardgames.ui.InteractiveGameCli;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Scanner;
 
 /**
- * Main entry point executing the cross-family simulation suite
- * and printing the comparative analytics report.
+ * Main entry point launching either the interactive CLI game/analytics menu
+ * or direct batch report output when invoked with {@code --report}.
  */
 public class ApplicationMain {
 
@@ -20,9 +24,15 @@ public class ApplicationMain {
         );
         ConsoleReportView view = new ConsoleReportView();
 
-        CrossFamilyAnalysisController.ComparativeReport report =
-                controller.generateComparativeReport(200, 2026L);
+        if (args.length > 0 && "--report".equalsIgnoreCase(args[0])) {
+            var report = controller.generateComparativeReport(200, 2026L);
+            System.out.println(view.renderReport(report, controller));
+            return;
+        }
 
-        System.out.println(view.renderReport(report, controller));
+        try (Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8)) {
+            InteractiveGameCli cli = new InteractiveGameCli(scanner, controller, view);
+            cli.start();
+        }
     }
 }
