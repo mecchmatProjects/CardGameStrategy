@@ -1,8 +1,8 @@
 package cardgames.core.domain;
 
 public enum GameFamily {
-    SOLITAIRE("Solitaire (Patience)"),
-    POKER("Poker"),
+    SOLITAIRE("Klondike Solitaire (Patience)"),
+    POKER("Texas Hold'em Poker"),
     PREFERANS("Preferans");
 
     private final String displayName;
