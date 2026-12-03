@@ -8,6 +8,7 @@ import cardgames.core.exception.GameStateException;
 import cardgames.preferans.PreferansContract;
 import cardgames.preferans.PreferansGameEngine;
 import cardgames.preferans.PreferansGameEngine.PreferansPlayer;
+import cardgames.ui.gui.CardAnimationManager.FlightSpec;
 
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -37,8 +38,8 @@ import java.util.Random;
 
 /**
  * Graphical 3-player Classic Preferans view supporting contract bidding,
- * visual widow discard, interactive trick-taking, multi-deal animated playback,
- * and instant skip-to-results mode.
+ * visual widow discard, staggered trick-card sliding animations,
+ * multi-deal auto-simulation, and skip-to-results.
  */
 public class PreferansGuiPanel extends JPanel {
 
@@ -58,6 +59,7 @@ public class PreferansGuiPanel extends JPanel {
     private final Timer autoTimer;
     private final Timer trickPauseTimer;
     private final PreferansCanvas canvas;
+    private final CardAnimationManager animManager;
 
     private PreferansGameEngine engine;
     private List<PreferansPlayer> players;
@@ -83,14 +85,15 @@ public class PreferansGuiPanel extends JPanel {
     public PreferansGuiPanel() {
         super(new BorderLayout());
         this.canvas = new PreferansCanvas();
-        this.autoTimer = new Timer(450, e -> performAutoStep());
-        this.trickPauseTimer = new Timer(750, e -> finishTrickPause());
+        this.animManager = new CardAnimationManager(canvas);
+        this.autoTimer = new Timer(520, e -> performAutoStep());
+        this.trickPauseTimer = new Timer(950, e -> finishTrickPause());
         this.trickPauseTimer.setRepeats(false);
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newDealBtn = new JButton("New Deal");
         JButton skipBtn = new JButton("Skip to Results");
-        JSlider speedSlider = new JSlider(40, 900, 450);
+        JSlider speedSlider = new JSlider(90, 950, 520);
         speedSlider.setInverted(true);
         speedSlider.setToolTipText("Simulation Speed");
 
@@ -124,6 +127,10 @@ public class PreferansGuiPanel extends JPanel {
         startNewDeal();
     }
 
+    private int currentAnimDurationMs() {
+        return Math.min(220, Math.max(70, autoTimer.getDelay() / 2));
+    }
+
     private void resetBatchStats() {
         completedDeals = 0;
         fulfilledContracts = 0;
@@ -134,6 +141,7 @@ public class PreferansGuiPanel extends JPanel {
 
     private void startNewDeal() {
         stopTimers();
+        animManager.cancelAll();
         dealFreshTable();
         trickBanner = "Bidding Phase — Select a contract or Run Auto-Sim";
         statusLabel.setText("10 cards dealt to each player + 2-card Widow.");
@@ -211,6 +219,9 @@ public class PreferansGuiPanel extends JPanel {
     }
 
     private void performAutoStep() {
+        if (animManager.isAnimating()) {
+            return;
+        }
         int target = (Integer) dealsSpinner.getValue();
         if (currentDealRecorded) {
             if (completedDeals >= target) {
@@ -241,7 +252,7 @@ public class PreferansGuiPanel extends JPanel {
             return;
         }
 
-        playOneAutoTrick();
+        playOneAutoTrick(true);
         if (engine.getTricksPlayed() == 10) {
             finalizeCurrentDeal();
             if (completedDeals >= target) {
@@ -262,6 +273,7 @@ public class PreferansGuiPanel extends JPanel {
 
     private void skipAllToResults() {
         stopTimers();
+        animManager.cancelAll();
         int target = (Integer) dealsSpinner.getValue();
         if (completedDeals >= target) {
             resetBatchStats();
@@ -281,7 +293,7 @@ public class PreferansGuiPanel extends JPanel {
                 autoDiscardWidow();
             }
             while (engine.getTricksPlayed() < 10) {
-                playOneAutoTrick();
+                playOneAutoTrick(false);
             }
             finalizeCurrentDeal();
         }
@@ -305,26 +317,39 @@ public class PreferansGuiPanel extends JPanel {
         discardSelection.clear();
     }
 
-    private void playOneAutoTrick() {
+    private void playOneAutoTrick(boolean animate) {
         Suit trump = engine.getHighestContract().getTrumpSuit();
         if (currentOffset == 0) {
             clearTableCards();
             currentLedSuit = null;
         }
+        List<FlightSpec> flights = new ArrayList<>(3);
+        int stagger = Math.min(95, currentAnimDurationMs() / 2);
+        int animIndex = 0;
+
         while (currentOffset < 3) {
             int pIdx = (trickLeader + currentOffset) % 3;
             Hand hand = players.get(pIdx).getHand();
             Card chosen = chooseHeuristicCard(hand, currentLedSuit, trump);
             pendingPlayed[currentOffset] = chosen;
             tableCards[pIdx] = chosen;
+            if (animate && canvas.getWidth() > 0) {
+                flights.add(new FlightSpec(chosen, false, getSeatOriginPoint(pIdx), getTrickSlotPoint(pIdx), animIndex * stagger));
+                animIndex++;
+            }
             if (currentOffset == 0) {
                 currentLedSuit = chosen.suit();
             }
             currentOffset++;
         }
+
         trickLeader = engine.playTrick(trickLeader, pendingPlayed[0], pendingPlayed[1], pendingPlayed[2]);
         currentOffset = 0;
         currentLedSuit = null;
+
+        if (animate && !flights.isEmpty()) {
+            animManager.animateBatch(flights, currentAnimDurationMs());
+        }
     }
 
     private void finalizeCurrentDeal() {
@@ -366,41 +391,56 @@ public class PreferansGuiPanel extends JPanel {
             return;
         }
         Suit trump = engine.getHighestContract().getTrumpSuit();
+        List<FlightSpec> flights = new ArrayList<>(2);
+        int idx = 0;
         while (currentOffset < 3 && (trickLeader + currentOffset) % 3 != 0) {
             int pIdx = (trickLeader + currentOffset) % 3;
             Hand hand = players.get(pIdx).getHand();
             Card botCard = chooseHeuristicCard(hand, currentLedSuit, trump);
             pendingPlayed[currentOffset] = botCard;
             tableCards[pIdx] = botCard;
+            if (canvas.getWidth() > 0) {
+                flights.add(new FlightSpec(botCard, false, getSeatOriginPoint(pIdx), getTrickSlotPoint(pIdx), idx * 110));
+                idx++;
+            }
             if (currentOffset == 0) {
                 currentLedSuit = botCard.suit();
             }
             currentOffset++;
         }
+        if (!flights.isEmpty()) {
+            animManager.animateBatch(flights, 200);
+        }
         trickBanner = "Trick " + (engine.getTricksPlayed() + 1) + "/10 — Your turn (green cards are legal)";
         canvas.repaint();
     }
 
-    private void handleHumanCardPlay(Card candidate) {
+    private void handleHumanCardPlay(Card candidate, Point startOrigin) {
         Suit trump = engine.getHighestContract().getTrumpSuit();
         Hand humanHand = players.get(0).getHand();
         if (!engine.isValidPlay(humanHand, candidate, currentLedSuit, trump)) {
             statusLabel.setText("Illegal card: follow led suit or play trump if void.");
             return;
         }
+        List<FlightSpec> flights = new ArrayList<>(3);
         pendingPlayed[currentOffset] = candidate;
         tableCards[0] = candidate;
+        flights.add(new FlightSpec(candidate, false, startOrigin, getTrickSlotPoint(0), 0));
+
         if (currentOffset == 0) {
             currentLedSuit = candidate.suit();
         }
         currentOffset++;
 
+        int staggerIdx = 1;
         while (currentOffset < 3) {
             int pIdx = (trickLeader + currentOffset) % 3;
             Hand botHand = players.get(pIdx).getHand();
             Card botCard = chooseHeuristicCard(botHand, currentLedSuit, trump);
             pendingPlayed[currentOffset] = botCard;
             tableCards[pIdx] = botCard;
+            flights.add(new FlightSpec(botCard, false, getSeatOriginPoint(pIdx), getTrickSlotPoint(pIdx), staggerIdx * 120));
+            staggerIdx++;
             currentOffset++;
         }
 
@@ -409,6 +449,7 @@ public class PreferansGuiPanel extends JPanel {
         currentLedSuit = null;
         trickBanner = "Trick " + engine.getTricksPlayed() + "/10 won by " + players.get(trickLeader).getId();
         trickPauseActive = true;
+        animManager.animateBatch(flights, 210);
         canvas.repaint();
         trickPauseTimer.start();
     }
@@ -445,6 +486,25 @@ public class PreferansGuiPanel extends JPanel {
         tableCards[2] = null;
     }
 
+    private Point getSeatOriginPoint(int seatIdx) {
+        int w = canvas.getWidth();
+        int h = canvas.getHeight();
+        return switch (seatIdx) {
+            case 1 -> new Point(w - 125, 132);
+            case 2 -> new Point(35, 132);
+            default -> new Point(w / 2 - CardRenderer.CARD_W / 2, h - CardRenderer.CARD_H - 35);
+        };
+    }
+
+    private Point getTrickSlotPoint(int seatIdx) {
+        int cx = canvas.getWidth() / 2;
+        return switch (seatIdx) {
+            case 1 -> new Point(cx + 58, 132);
+            case 2 -> new Point(cx - 130, 132);
+            default -> new Point(cx - 36, 200);
+        };
+    }
+
     private class PreferansCanvas extends JPanel {
 
         PreferansCanvas() {
@@ -452,7 +512,7 @@ public class PreferansGuiPanel extends JPanel {
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseClicked(MouseEvent e) {
-                    if (autoTimer.isRunning() || trickPauseActive) {
+                    if (autoTimer.isRunning() || trickPauseActive || animManager.isAnimating()) {
                         return;
                     }
                     handleHandClick(e.getPoint());
@@ -471,14 +531,15 @@ public class PreferansGuiPanel extends JPanel {
             int handY = getHeight() - CardRenderer.CARD_H - 35;
 
             for (int i = displayed.size() - 1; i >= 0; i--) {
-                Rectangle rect = new Rectangle(startX + i * spacing, handY, CardRenderer.CARD_W, CardRenderer.CARD_H);
+                int cardX = startX + i * spacing;
+                Rectangle rect = new Rectangle(cardX, handY, CardRenderer.CARD_W, CardRenderer.CARD_H);
                 if (rect.contains(p)) {
                     Card clicked = displayed.get(i);
                     if (awaitingDiscard) {
                         handleDiscardSelection(clicked);
                     } else if (engine.getHighestContract() != null && engine.getWidow().isEmpty()
                             && engine.getTricksPlayed() < 10) {
-                        handleHumanCardPlay(clicked);
+                        handleHumanCardPlay(clicked, new Point(cardX, handY));
                     }
                     return;
                 }
@@ -557,9 +618,12 @@ public class PreferansGuiPanel extends JPanel {
                     }
                 }
             } else {
-                drawSeatTrickSlot(g, tableCards[2], cx - 130, 132, "WEST");
-                drawSeatTrickSlot(g, tableCards[1], cx + 58, 132, "EAST");
-                drawSeatTrickSlot(g, tableCards[0], cx - 36, 200, "YOU");
+                Point westPt = getTrickSlotPoint(2);
+                Point eastPt = getTrickSlotPoint(1);
+                Point youPt = getTrickSlotPoint(0);
+                drawSeatTrickSlot(g, tableCards[2], westPt.x, westPt.y, "WEST");
+                drawSeatTrickSlot(g, tableCards[1], eastPt.x, eastPt.y, "EAST");
+                drawSeatTrickSlot(g, tableCards[0], youPt.x, youPt.y, "YOU");
             }
 
             List<Card> displayed = awaitingDiscard ? twelveCardPool : players.get(0).getHand().getCards();
@@ -582,10 +646,12 @@ public class PreferansGuiPanel extends JPanel {
                 boolean legal = highlightLegal && engine.isValidPlay(humanHand, c, currentLedSuit, trump);
                 CardRenderer.drawCard(g, c, startX + i * spacing, sel ? handY - 14 : handY, sel, legal);
             }
+
+            animManager.drawActive(g);
         }
 
         private void drawSeatTrickSlot(Graphics2D g, Card card, int x, int y, String label) {
-            if (card != null) {
+            if (card != null && !animManager.isCardInFlight(card)) {
                 CardRenderer.drawCard(g, card, x, y, false, false);
             } else {
                 CardRenderer.drawEmptySlot(g, x, y, label, false);
