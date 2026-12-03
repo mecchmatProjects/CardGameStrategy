@@ -10,8 +10,11 @@ import cardgames.solitaire.KlondikeGame.TableauPile;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JSlider;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -29,11 +32,12 @@ import java.util.Optional;
 import java.util.Random;
 
 /**
- * Graphical Klondike Solitaire view with both click-to-move manual play
- * and Timer-driven animated greedy auto-simulation.
+ * Graphical Klondike Solitaire view with click-to-move manual play,
+ * multi-game animated auto-simulation, and instant skip-to-results mode.
  */
 public class SolitaireGuiPanel extends JPanel {
 
+    private static final int MAX_AUTO_STEPS_PER_GAME = 200;
     private static final Rank[] SOLITAIRE_ORDER = {
             Rank.ACE, Rank.TWO, Rank.THREE, Rank.FOUR, Rank.FIVE, Rank.SIX, Rank.SEVEN,
             Rank.EIGHT, Rank.NINE, Rank.TEN, Rank.JACK, Rank.QUEEN, Rank.KING
@@ -47,8 +51,9 @@ public class SolitaireGuiPanel extends JPanel {
     private static final int FACE_UP_OFFSET = 24;
 
     private final Random random = new Random();
-    private final JLabel statusLabel = new JLabel("Click Stock/Cards to play, or press Run Auto-Play.");
-    private final JButton autoPlayButton = new JButton("Run Auto-Play");
+    private final JLabel statusLabel = new JLabel("Click Stock/Cards to play, or run a simulation.");
+    private final JButton autoPlayButton = new JButton("Run Auto-Sim");
+    private final JSpinner gamesSpinner = new JSpinner(new SpinnerNumberModel(10, 1, 1000, 1));
     private final Timer autoTimer;
     private final BoardCanvas canvas;
 
@@ -57,30 +62,45 @@ public class SolitaireGuiPanel extends JPanel {
     private int selectedCol = -1;
     private int selectedFaceUpIdx = -1;
     private int consecutiveStockDraws = 0;
+    private int currentGameSteps = 0;
+    private boolean currentGameRecorded = false;
+
+    private int completedGames = 0;
+    private int batchWins = 0;
+    private int batchFoundationSum = 0;
+    private double batchEfficiencySum = 0.0;
 
     public SolitaireGuiPanel() {
         super(new BorderLayout());
         this.canvas = new BoardCanvas();
-        this.autoTimer = new Timer(350, e -> performAutoStep());
+        this.autoTimer = new Timer(250, e -> performAutoStep());
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newDealBtn = new JButton("New Deal");
         JButton stepBtn = new JButton("Step 1 Move");
-        JSlider speedSlider = new JSlider(80, 900, 350);
+        JButton skipBtn = new JButton("Skip to Results");
+        JSlider speedSlider = new JSlider(30, 800, 250);
         speedSlider.setInverted(true);
         speedSlider.setToolTipText("Simulation Speed");
 
-        newDealBtn.addActionListener(e -> startNewDeal());
+        newDealBtn.addActionListener(e -> {
+            resetBatchCounters();
+            startNewDeal();
+        });
         stepBtn.addActionListener(e -> {
             stopAutoPlay();
-            performAutoStep();
+            performSingleMoveOnly();
         });
         autoPlayButton.addActionListener(e -> toggleAutoPlay());
+        skipBtn.addActionListener(e -> skipAllToResults());
         speedSlider.addChangeListener(e -> autoTimer.setDelay(speedSlider.getValue()));
 
         controls.add(newDealBtn);
+        controls.add(new JLabel("Games:"));
+        controls.add(gamesSpinner);
         controls.add(autoPlayButton);
         controls.add(stepBtn);
+        controls.add(skipBtn);
         controls.add(new JLabel("Speed:"));
         controls.add(speedSlider);
 
@@ -94,15 +114,28 @@ public class SolitaireGuiPanel extends JPanel {
         startNewDeal();
     }
 
+    private void resetBatchCounters() {
+        completedGames = 0;
+        batchWins = 0;
+        batchFoundationSum = 0;
+        batchEfficiencySum = 0.0;
+    }
+
     private void startNewDeal() {
         stopAutoPlay();
+        dealFreshBoard();
+        updateStatus("New Klondike deal ready.");
+        canvas.repaint();
+    }
+
+    private void dealFreshBoard() {
         Deck deck = Deck.createStandard52Deck();
         deck.shuffle(random);
         game = new KlondikeGame(deck);
         clearSelection();
         consecutiveStockDraws = 0;
-        updateStatus("New Klondike deal ready.");
-        canvas.repaint();
+        currentGameSteps = 0;
+        currentGameRecorded = false;
     }
 
     private void toggleAutoPlay() {
@@ -110,31 +143,128 @@ public class SolitaireGuiPanel extends JPanel {
             stopAutoPlay();
         } else {
             clearSelection();
-            autoPlayButton.setText("Pause Auto-Play");
+            int target = (Integer) gamesSpinner.getValue();
+            if (completedGames >= target) {
+                resetBatchCounters();
+                dealFreshBoard();
+            }
+            autoPlayButton.setText("Pause Auto-Sim");
             autoTimer.start();
         }
     }
 
     private void stopAutoPlay() {
         autoTimer.stop();
-        autoPlayButton.setText("Run Auto-Play");
+        autoPlayButton.setText("Run Auto-Sim");
     }
 
-    private void performAutoStep() {
+    private void performSingleMoveOnly() {
         if (game.isGameWon()) {
-            stopAutoPlay();
-            updateStatus("Solitaire solved! All 52 cards moved to foundations.");
+            updateStatus("Game already won.");
             canvas.repaint();
             return;
         }
         String moveDesc = executeGreedyStep();
         if (moveDesc == null) {
-            stopAutoPlay();
-            updateStatus("Auto-play stopped: no productive moves remaining.");
+            updateStatus("No productive moves remaining.");
         } else {
-            updateStatus("Auto: " + moveDesc);
+            currentGameSteps++;
+            updateStatus("Step: " + moveDesc);
         }
         canvas.repaint();
+    }
+
+    private void performAutoStep() {
+        int target = (Integer) gamesSpinner.getValue();
+        if (currentGameRecorded) {
+            if (completedGames >= target) {
+                stopAutoPlay();
+                showBatchSummary(target);
+                return;
+            }
+            dealFreshBoard();
+        }
+
+        if (game.isGameWon() || currentGameSteps >= MAX_AUTO_STEPS_PER_GAME) {
+            recordCurrentGame();
+            finishOrContinueBatch(target);
+            return;
+        }
+
+        String moveDesc = executeGreedyStep();
+        if (moveDesc == null) {
+            recordCurrentGame();
+            finishOrContinueBatch(target);
+        } else {
+            currentGameSteps++;
+            updateStatus(String.format("Game %d/%d — Auto: %s", completedGames + 1, target, moveDesc));
+        }
+        canvas.repaint();
+    }
+
+    private void finishOrContinueBatch(int target) {
+        if (completedGames >= target) {
+            stopAutoPlay();
+            updateStatus(String.format("Batch finished (%d/%d games).", completedGames, target));
+            canvas.repaint();
+            showBatchSummary(target);
+        } else {
+            updateStatus(String.format("Finished game %d/%d. Dealing next...", completedGames, target));
+            canvas.repaint();
+        }
+    }
+
+    private void skipAllToResults() {
+        stopAutoPlay();
+        int target = (Integer) gamesSpinner.getValue();
+        if (completedGames >= target) {
+            resetBatchCounters();
+            dealFreshBoard();
+        }
+
+        while (completedGames < target) {
+            if (currentGameRecorded) {
+                dealFreshBoard();
+            }
+            while (!game.isGameWon() && currentGameSteps < MAX_AUTO_STEPS_PER_GAME) {
+                if (executeGreedyStep() == null) {
+                    break;
+                }
+                currentGameSteps++;
+            }
+            recordCurrentGame();
+        }
+
+        updateStatus(String.format("Skipped to results: %d games modeled.", completedGames));
+        canvas.repaint();
+        showBatchSummary(target);
+    }
+
+    private void recordCurrentGame() {
+        if (currentGameRecorded) {
+            return;
+        }
+        currentGameRecorded = true;
+        completedGames++;
+        if (game.isGameWon()) {
+            batchWins++;
+        }
+        batchFoundationSum += game.getFoundationCardCount();
+        batchEfficiencySum += game.getMoveEfficiency();
+    }
+
+    private void showBatchSummary(int target) {
+        double avgFoundations = completedGames == 0 ? 0.0 : (double) batchFoundationSum / completedGames;
+        double avgEff = completedGames == 0 ? 0.0 : (batchEfficiencySum / completedGames) * 100.0;
+        double winRate = completedGames == 0 ? 0.0 : (batchWins * 100.0) / completedGames;
+        String summary = String.format(Locale.US,
+                "Klondike Solitaire Simulation Summary (%d/%d games)\n\n"
+                        + "Games Won             : %d (%.2f%%)\n"
+                        + "Avg Foundation Cards  : %.2f / 52 (%.1f%%)\n"
+                        + "Avg Move Efficiency   : %.1f%%",
+                completedGames, target, batchWins, winRate,
+                avgFoundations, (avgFoundations / 52.0) * 100.0, avgEff);
+        JOptionPane.showMessageDialog(this, summary, "Solitaire Batch Results", JOptionPane.INFORMATION_MESSAGE);
     }
 
     private String executeGreedyStep() {
@@ -201,9 +331,9 @@ public class SolitaireGuiPanel extends JPanel {
 
     private void updateStatus(String actionMsg) {
         statusLabel.setText(String.format(Locale.US,
-                "%s  |  Foundations: %d/52  |  Moves: %d  |  Efficiency: %.1f%%",
+                "%s  |  Foundations: %d/52  |  Moves: %d  |  Efficiency: %.1f%%  |  Modeled: %d",
                 actionMsg, game.getFoundationCardCount(), game.getTotalMoves(),
-                game.getMoveEfficiency() * 100.0));
+                game.getMoveEfficiency() * 100.0, completedGames));
     }
 
     private Card resolveFoundationTopCard(Suit suit) {
@@ -233,7 +363,6 @@ public class SolitaireGuiPanel extends JPanel {
 
         private void handleCanvasClick(Point p) {
             try {
-                // 1. Stock click
                 Rectangle stockRect = new Rectangle(START_X, TOP_Y, CardRenderer.CARD_W, CardRenderer.CARD_H);
                 if (stockRect.contains(p)) {
                     game.drawFromStock();
@@ -243,7 +372,6 @@ public class SolitaireGuiPanel extends JPanel {
                     return;
                 }
 
-                // 2. Waste click
                 Rectangle wasteRect = new Rectangle(START_X + COL_STEP_X, TOP_Y, CardRenderer.CARD_W, CardRenderer.CARD_H);
                 if (wasteRect.contains(p)) {
                     if (game.isWasteEmpty()) {
@@ -262,7 +390,6 @@ public class SolitaireGuiPanel extends JPanel {
                     return;
                 }
 
-                // 3. Foundation clicks
                 for (int f = 0; f < 4; f++) {
                     Rectangle fRect = new Rectangle(START_X + (3 + f) * COL_STEP_X, TOP_Y, CardRenderer.CARD_W, CardRenderer.CARD_H);
                     if (fRect.contains(p)) {
@@ -280,7 +407,6 @@ public class SolitaireGuiPanel extends JPanel {
                     }
                 }
 
-                // 4. Tableau column clicks
                 List<TableauPile> tableau = game.getTableau();
                 for (int col = 0; col < 7; col++) {
                     int colX = START_X + col * COL_STEP_X;
@@ -337,7 +463,6 @@ public class SolitaireGuiPanel extends JPanel {
             Graphics2D g = (Graphics2D) g0;
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-            // Stock
             if (!game.isStockEmpty()) {
                 CardRenderer.drawCardBack(g, START_X, TOP_Y);
                 g.setColor(Color.WHITE);
@@ -346,7 +471,6 @@ public class SolitaireGuiPanel extends JPanel {
                 CardRenderer.drawEmptySlot(g, START_X, TOP_Y, "RECYCLE", false);
             }
 
-            // Waste
             Optional<Card> wasteTop = game.peekWaste();
             if (wasteTop.isPresent()) {
                 CardRenderer.drawCard(g, wasteTop.get(), START_X + COL_STEP_X, TOP_Y, wasteSelected, false);
@@ -354,7 +478,6 @@ public class SolitaireGuiPanel extends JPanel {
                 CardRenderer.drawEmptySlot(g, START_X + COL_STEP_X, TOP_Y, "WASTE", false);
             }
 
-            // Foundations
             Suit[] suits = Suit.values();
             for (int f = 0; f < suits.length; f++) {
                 int fx = START_X + (3 + f) * COL_STEP_X;
@@ -366,7 +489,6 @@ public class SolitaireGuiPanel extends JPanel {
                 }
             }
 
-            // 7 Tableau columns
             List<TableauPile> tableau = game.getTableau();
             for (int col = 0; col < tableau.size(); col++) {
                 int colX = START_X + col * COL_STEP_X;
