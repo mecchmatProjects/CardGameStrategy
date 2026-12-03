@@ -9,6 +9,7 @@ import cardgames.poker.PokerHandEvaluator;
 import cardgames.poker.TexasHoldemEngine;
 import cardgames.poker.TexasHoldemEngine.PokerPlayer;
 import cardgames.poker.TexasHoldemEngine.Stage;
+import cardgames.ui.gui.CardAnimationManager.FlightSpec;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -24,6 +25,7 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.RenderingHints;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +34,7 @@ import java.util.Random;
 
 /**
  * Graphical Texas Hold'em Poker view supporting heads-up interactive betting,
- * multi-hand animated simulation, and instant skip-to-results mode.
+ * staggered card-dealing animations, multi-hand simulation, and skip-to-results.
  */
 public class PokerGuiPanel extends JPanel {
 
@@ -44,6 +46,7 @@ public class PokerGuiPanel extends JPanel {
     private final JSpinner handsSpinner = new JSpinner(new SpinnerNumberModel(20, 1, 1000, 5));
     private final Timer autoTimer;
     private final PokerCanvas canvas;
+    private final CardAnimationManager animManager;
 
     private TexasHoldemEngine engine;
     private PokerPlayer hero;
@@ -60,7 +63,8 @@ public class PokerGuiPanel extends JPanel {
     public PokerGuiPanel() {
         super(new BorderLayout());
         this.canvas = new PokerCanvas();
-        this.autoTimer = new Timer(500, e -> performAutoStreet());
+        this.animManager = new CardAnimationManager(canvas);
+        this.autoTimer = new Timer(520, e -> performAutoStreet());
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newHandBtn = new JButton("New Hand");
@@ -69,7 +73,7 @@ public class PokerGuiPanel extends JPanel {
         JButton foldBtn = new JButton("Fold");
         JButton equityBtn = new JButton("Equity Hint");
         JButton skipBtn = new JButton("Skip to Results");
-        JSlider speedSlider = new JSlider(40, 1000, 500);
+        JSlider speedSlider = new JSlider(80, 1000, 520);
         speedSlider.setInverted(true);
         speedSlider.setToolTipText("Simulation Speed");
 
@@ -116,6 +120,10 @@ public class PokerGuiPanel extends JPanel {
         startNewHand();
     }
 
+    private int currentAnimDurationMs() {
+        return Math.min(260, Math.max(80, autoTimer.getDelay() / 2));
+    }
+
     private void resetBatchStats() {
         completedHands = 0;
         heroWins = 0;
@@ -125,12 +133,13 @@ public class PokerGuiPanel extends JPanel {
 
     private void startNewHand() {
         stopAutoHand();
-        dealFreshHand();
+        animManager.cancelAll();
+        dealFreshHand(true);
         statusLabel.setText("Your turn: Check, Bet 50, Fold, or run a multi-hand simulation.");
         canvas.repaint();
     }
 
-    private void dealFreshHand() {
+    private void dealFreshHand(boolean animate) {
         if (heroBankroll < 40 || botBankroll < 40) {
             heroBankroll = 1000;
             botBankroll = 1000;
@@ -143,6 +152,34 @@ public class PokerGuiPanel extends JPanel {
         engine.placeBet("You", 20);
         engine.placeBet("Bot", 20);
         bannerText = "Stage: PRE_FLOP | Blinds Posted (20/20)";
+
+        if (animate && canvas.getWidth() > 0) {
+            Point deckPt = getDeckPoint();
+            List<FlightSpec> dealFlights = new ArrayList<>(4);
+            List<Card> heroCards = hero.getHand().getCards();
+            List<Card> botCards = bot.getHand().getCards();
+            int stagger = Math.min(70, currentAnimDurationMs() / 3);
+            for (int i = 0; i < 2; i++) {
+                dealFlights.add(new FlightSpec(heroCards.get(i), false, deckPt, getHeroCardPoint(i), i * 2 * stagger));
+                dealFlights.add(new FlightSpec(botCards.get(i), true, deckPt, getBotCardPoint(i), (i * 2 + 1) * stagger));
+            }
+            animManager.animateBatch(dealFlights, currentAnimDurationMs());
+        }
+    }
+
+    private void advanceStageWithAnimation() {
+        int prevBoardSize = engine.getCommunityCards().size();
+        engine.advanceStage();
+        List<Card> board = engine.getCommunityCards();
+        if (canvas.getWidth() > 0 && board.size() > prevBoardSize) {
+            Point deckPt = getDeckPoint();
+            List<FlightSpec> flights = new ArrayList<>(board.size() - prevBoardSize);
+            int stagger = Math.min(80, currentAnimDurationMs() / 3);
+            for (int i = prevBoardSize; i < board.size(); i++) {
+                flights.add(new FlightSpec(board.get(i), false, deckPt, getBoardCardPoint(i), (i - prevBoardSize) * stagger));
+            }
+            animManager.animateBatch(flights, currentAnimDurationMs());
+        }
     }
 
     private void toggleAutoHand() {
@@ -152,9 +189,9 @@ public class PokerGuiPanel extends JPanel {
             int target = (Integer) handsSpinner.getValue();
             if (completedHands >= target) {
                 resetBatchStats();
-                dealFreshHand();
+                dealFreshHand(true);
             } else if (engine.isShowdownResolved()) {
-                dealFreshHand();
+                dealFreshHand(true);
             }
             autoHandButton.setText("Pause Auto-Sim");
             autoTimer.start();
@@ -167,6 +204,9 @@ public class PokerGuiPanel extends JPanel {
     }
 
     private void performAutoStreet() {
+        if (animManager.isAnimating()) {
+            return;
+        }
         int target = (Integer) handsSpinner.getValue();
         if (engine.isShowdownResolved()) {
             if (completedHands >= target) {
@@ -174,7 +214,7 @@ public class PokerGuiPanel extends JPanel {
                 showBatchSummary(target);
                 return;
             }
-            dealFreshHand();
+            dealFreshHand(true);
             statusLabel.setText(String.format("Starting Hand %d/%d...", completedHands + 1, target));
             canvas.repaint();
             return;
@@ -198,15 +238,16 @@ public class PokerGuiPanel extends JPanel {
 
     private void skipAllToResults() {
         stopAutoHand();
+        animManager.cancelAll();
         int target = (Integer) handsSpinner.getValue();
         if (completedHands >= target) {
             resetBatchStats();
-            dealFreshHand();
+            dealFreshHand(false);
         }
 
         while (completedHands < target) {
             if (engine.isShowdownResolved()) {
-                dealFreshHand();
+                dealFreshHand(false);
             }
             while (!engine.isShowdownResolved()) {
                 if (engine.getCurrentStage() == Stage.RIVER || engine.getCurrentStage() == Stage.SHOWDOWN) {
@@ -228,6 +269,9 @@ public class PokerGuiPanel extends JPanel {
     }
 
     private void handleCheckOrAdvance() {
+        if (animManager.isAnimating()) {
+            return;
+        }
         if (engine.isShowdownResolved()) {
             statusLabel.setText("Hand finished. Click New Hand to deal again.");
             return;
@@ -235,7 +279,7 @@ public class PokerGuiPanel extends JPanel {
         if (engine.getCurrentStage() == Stage.RIVER) {
             finishShowdown();
         } else {
-            engine.advanceStage();
+            advanceStageWithAnimation();
             bannerText = "Stage: " + engine.getCurrentStage() + " | Both players checked.";
             statusLabel.setText("Dealt " + engine.getCurrentStage() + ".");
         }
@@ -243,6 +287,9 @@ public class PokerGuiPanel extends JPanel {
     }
 
     private void handleBet(int amount) {
+        if (animManager.isAnimating()) {
+            return;
+        }
         if (engine.isShowdownResolved()) {
             statusLabel.setText("Hand finished. Click New Hand to deal again.");
             return;
@@ -256,7 +303,7 @@ public class PokerGuiPanel extends JPanel {
             if (engine.getCurrentStage() == Stage.RIVER) {
                 finishShowdown();
             } else {
-                engine.advanceStage();
+                advanceStageWithAnimation();
                 bannerText = "Stage: " + engine.getCurrentStage() + " | Bet " + wager + " called by Bot.";
                 statusLabel.setText("Bot called " + wager + ". Advanced to " + engine.getCurrentStage() + ".");
             }
@@ -270,6 +317,7 @@ public class PokerGuiPanel extends JPanel {
         if (engine.isShowdownResolved()) {
             return;
         }
+        animManager.cancelAll();
         engine.fold("You");
         finishShowdown();
     }
@@ -328,6 +376,28 @@ public class PokerGuiPanel extends JPanel {
         return " [" + eval.category().getLabel() + "]";
     }
 
+    private Point getDeckPoint() {
+        int cx = canvas.getWidth() / 2;
+        int boardStartX = cx - (5 * 84) / 2;
+        return new Point(Math.max(24, boardStartX - 102), 215);
+    }
+
+    private Point getBoardCardPoint(int idx) {
+        int cx = canvas.getWidth() / 2;
+        int boardStartX = cx - (5 * 84) / 2;
+        return new Point(boardStartX + idx * 84, 215);
+    }
+
+    private Point getBotCardPoint(int idx) {
+        int cx = canvas.getWidth() / 2;
+        return new Point(cx - 80 + idx * 86, 48);
+    }
+
+    private Point getHeroCardPoint(int idx) {
+        int cx = canvas.getWidth() / 2;
+        return new Point(cx - 80 + idx * 86, 380);
+    }
+
     private class PokerCanvas extends JPanel {
 
         PokerCanvas() {
@@ -342,44 +412,61 @@ public class PokerGuiPanel extends JPanel {
 
             int cx = getWidth() / 2;
 
+            // Visible Deck stack for dealing animations
+            Point deckPt = getDeckPoint();
+            CardRenderer.drawCardBack(g, deckPt.x, deckPt.y);
+            g.setColor(Color.WHITE);
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
+            g.drawString("DECK", deckPt.x + 18, deckPt.y + CardRenderer.CARD_H + 16);
+
+            // Bot Area (Top)
             g.setColor(Color.WHITE);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
             String botRank = engine.isShowdownResolved() ? evaluateIfPossible(bot) : "";
             g.drawString("Bot — Chips: " + bot.getChips() + botRank, cx - 105, 36);
             List<Card> botCards = bot.getHand().getCards();
             for (int i = 0; i < botCards.size(); i++) {
-                int x = cx - 80 + i * 86;
-                if (engine.isShowdownResolved()) {
-                    CardRenderer.drawCard(g, botCards.get(i), x, 48, false, false);
-                } else {
-                    CardRenderer.drawCardBack(g, x, 48);
+                Card c = botCards.get(i);
+                Point pt = getBotCardPoint(i);
+                if (!animManager.isCardInFlight(c)) {
+                    if (engine.isShowdownResolved()) {
+                        CardRenderer.drawCard(g, c, pt.x, pt.y, false, false);
+                    } else {
+                        CardRenderer.drawCardBack(g, pt.x, pt.y);
+                    }
                 }
             }
 
+            // Center Community Board & Pot Banner
             g.setColor(new Color(255, 213, 79));
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             g.drawString(bannerText + "   |   POT: " + engine.getPot(), cx - 220, 195);
 
             List<Card> board = engine.getCommunityCards();
-            int boardStartX = cx - (5 * 84) / 2;
             for (int i = 0; i < 5; i++) {
-                int bx = boardStartX + i * 84;
-                if (i < board.size()) {
-                    CardRenderer.drawCard(g, board.get(i), bx, 215, false, false);
+                Point pt = getBoardCardPoint(i);
+                if (i < board.size() && !animManager.isCardInFlight(board.get(i))) {
+                    CardRenderer.drawCard(g, board.get(i), pt.x, pt.y, false, false);
                 } else {
-                    CardRenderer.drawEmptySlot(g, bx, 215, "BOARD", false);
+                    CardRenderer.drawEmptySlot(g, pt.x, pt.y, "BOARD", false);
                 }
             }
 
+            // Hero Area (Bottom)
             g.setColor(Color.WHITE);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
             String heroRank = evaluateIfPossible(hero);
             g.drawString("You — Chips: " + hero.getChips() + heroRank, cx - 105, 368);
             List<Card> heroCards = hero.getHand().getCards();
             for (int i = 0; i < heroCards.size(); i++) {
-                int x = cx - 80 + i * 86;
-                CardRenderer.drawCard(g, heroCards.get(i), x, 380, false, true);
+                Card c = heroCards.get(i);
+                Point pt = getHeroCardPoint(i);
+                if (!animManager.isCardInFlight(c)) {
+                    CardRenderer.drawCard(g, c, pt.x, pt.y, false, true);
+                }
             }
+
+            animManager.drawActive(g);
         }
     }
 }
