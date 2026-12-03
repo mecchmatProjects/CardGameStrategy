@@ -6,13 +6,16 @@ import cardgames.poker.PokerAnalyticsEngine;
 import cardgames.preferans.PreferansAnalyzer;
 import cardgames.solitaire.SolitaireAnalyzer;
 import cardgames.ui.InteractiveGameCli;
+import cardgames.ui.gui.CardGamesGui;
 
+import javax.swing.SwingUtilities;
+import java.awt.GraphicsEnvironment;
 import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 
 /**
- * Main entry point launching either the interactive CLI game/analytics menu
- * or direct batch report output when invoked with {@code --report}.
+ * Main entry point launching the Swing GUI by default, or CLI modes via flags:
+ * {@code --cli} for the interactive terminal menu, {@code --report} for batch ASCII output.
  */
 public class ApplicationMain {
 
@@ -30,9 +33,18 @@ public class ApplicationMain {
             return;
         }
 
-        try (Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8)) {
-            InteractiveGameCli cli = new InteractiveGameCli(scanner, controller, view);
-            cli.start();
+        boolean forceCli = args.length > 0 && "--cli".equalsIgnoreCase(args[0]);
+        if (forceCli || GraphicsEnvironment.isHeadless()) {
+            try (Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8)) {
+                InteractiveGameCli cli = new InteractiveGameCli(scanner, controller, view);
+                cli.start();
+            }
+            return;
         }
+
+        SwingUtilities.invokeLater(() -> {
+            CardGamesGui gui = new CardGamesGui(controller);
+            gui.setVisible(true);
+        });
     }
 }
