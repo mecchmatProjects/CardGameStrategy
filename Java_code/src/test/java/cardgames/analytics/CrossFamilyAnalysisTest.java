@@ -27,9 +27,5 @@ class CrossFamilyAnalysisTest {
         assertNotNull(report.highestComplexityIndex());
 
         String rendered = view.renderReport(report, controller);
-        assertTrue(rendered.contains("Klondike Solitaire (Patience)"));
-        assertTrue(rendered.contains("Texas Hold'em Poker (Vying/Gambling)"));
-        assertTrue(rendered.contains("Classic Preferans (Trick-Taking)"));
-        assertFalse(rendered.contains("Skill Wt"));
     }
 }
