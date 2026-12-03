@@ -18,6 +18,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -147,26 +148,40 @@ public class AnalyticsGuiPanel extends JPanel {
             String[] metricLabels = {"Info Visibility (%)", "Success Rate (%)", "Branching (x10)"};
 
             int padLeft = 60;
+            int padRight = 40;
             int padBottom = 60;
-			 int padTop = 50;
-            int chartH = Math.max(120, getHeight() - padTop - padBottom);
-            int chartW = Math.max(300, getWidth() - padLeft - 40);
+            int maxLegendX = Math.max(padLeft + 300, getWidth() - padRight);
 
-            // Title & Legend
+            // Title
             g.setColor(Color.DARK_GRAY);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 14));
             g.drawString("Cross-Family Normalized Metrics Comparison (0–100 Scale)", padLeft, 24);
 
+            // Legend with dynamic FontMetrics spacing and wrap fallback
             g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-			
+            FontMetrics fm = g.getFontMetrics();
+            int lx = padLeft;
+            int ly = 34;
+            int rowHeight = 18;
+            int itemGap = 24;
+
             for (int i = 0; i < list.size(); i++) {
-                int lx = padLeft + i * 250;
+                String label = list.get(i).family().getDisplayName();
+                int itemWidth = 18 + fm.stringWidth(label);
+                if (lx > padLeft && lx + itemWidth > maxLegendX) {
+                    lx = padLeft;
+                    ly += rowHeight;
+                }
                 g.setColor(seriesColors[i % seriesColors.length]);
-                g.fillRect(lx, 32, 12, 12);
+                g.fillRect(lx, ly, 12, 12);
                 g.setColor(Color.DARK_GRAY);
-                g.drawString(list.get(i).family().getDisplayName(), lx + 18, 42);
+                g.drawString(label, lx + 18, ly + 10);
+                lx += itemWidth + itemGap;
             }
 
+            int padTop = ly + 26;
+            int chartH = Math.max(120, getHeight() - padTop - padBottom);
+            int chartW = Math.max(300, getWidth() - padLeft - padRight);
 
             // Axes
             int baseY = padTop + chartH;
