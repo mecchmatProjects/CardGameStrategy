@@ -12,7 +12,11 @@ import cardgames.poker.TexasHoldemEngine.Stage;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JSlider;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -27,8 +31,8 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * Graphical Texas Hold'em Poker view supporting heads-up interactive betting
- * and automated street-by-street hand simulation.
+ * Graphical Texas Hold'em Poker view supporting heads-up interactive betting,
+ * multi-hand animated simulation, and instant skip-to-results mode.
  */
 public class PokerGuiPanel extends JPanel {
 
@@ -36,7 +40,8 @@ public class PokerGuiPanel extends JPanel {
     private final PokerHandEvaluator evaluator = new PokerHandEvaluator();
     private final PokerAnalyticsEngine analytics = new PokerAnalyticsEngine();
     private final JLabel statusLabel = new JLabel("Ready for Texas Hold'em.");
-    private final JButton autoHandButton = new JButton("Run Auto-Hand");
+    private final JButton autoHandButton = new JButton("Run Auto-Sim");
+    private final JSpinner handsSpinner = new JSpinner(new SpinnerNumberModel(20, 1, 1000, 5));
     private final Timer autoTimer;
     private final PokerCanvas canvas;
 
@@ -47,10 +52,15 @@ public class PokerGuiPanel extends JPanel {
     private int botBankroll = 1000;
     private String bannerText = "PRE_FLOP";
 
+    private int completedHands = 0;
+    private int heroWins = 0;
+    private int botWins = 0;
+    private int splitPots = 0;
+
     public PokerGuiPanel() {
         super(new BorderLayout());
         this.canvas = new PokerCanvas();
-        this.autoTimer = new Timer(850, e -> performAutoStreet());
+        this.autoTimer = new Timer(500, e -> performAutoStreet());
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newHandBtn = new JButton("New Hand");
@@ -58,8 +68,15 @@ public class PokerGuiPanel extends JPanel {
         JButton betBtn = new JButton("Bet 50");
         JButton foldBtn = new JButton("Fold");
         JButton equityBtn = new JButton("Equity Hint");
+        JButton skipBtn = new JButton("Skip to Results");
+        JSlider speedSlider = new JSlider(40, 1000, 500);
+        speedSlider.setInverted(true);
+        speedSlider.setToolTipText("Simulation Speed");
 
-        newHandBtn.addActionListener(e -> startNewHand());
+        newHandBtn.addActionListener(e -> {
+            resetBatchStats();
+            startNewHand();
+        });
         checkBtn.addActionListener(e -> {
             stopAutoHand();
             handleCheckOrAdvance();
@@ -74,13 +91,20 @@ public class PokerGuiPanel extends JPanel {
         });
         equityBtn.addActionListener(e -> showEquityHint());
         autoHandButton.addActionListener(e -> toggleAutoHand());
+        skipBtn.addActionListener(e -> skipAllToResults());
+        speedSlider.addChangeListener(e -> autoTimer.setDelay(speedSlider.getValue()));
 
         controls.add(newHandBtn);
         controls.add(checkBtn);
         controls.add(betBtn);
         controls.add(foldBtn);
         controls.add(equityBtn);
+        controls.add(new JLabel("Hands:"));
+        controls.add(handsSpinner);
         controls.add(autoHandButton);
+        controls.add(skipBtn);
+        controls.add(new JLabel("Speed:"));
+        controls.add(speedSlider);
 
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT));
         footer.add(statusLabel);
@@ -92,8 +116,21 @@ public class PokerGuiPanel extends JPanel {
         startNewHand();
     }
 
+    private void resetBatchStats() {
+        completedHands = 0;
+        heroWins = 0;
+        botWins = 0;
+        splitPots = 0;
+    }
+
     private void startNewHand() {
         stopAutoHand();
+        dealFreshHand();
+        statusLabel.setText("Your turn: Check, Bet 50, Fold, or run a multi-hand simulation.");
+        canvas.repaint();
+    }
+
+    private void dealFreshHand() {
         if (heroBankroll < 40 || botBankroll < 40) {
             heroBankroll = 1000;
             botBankroll = 1000;
@@ -106,42 +143,88 @@ public class PokerGuiPanel extends JPanel {
         engine.placeBet("You", 20);
         engine.placeBet("Bot", 20);
         bannerText = "Stage: PRE_FLOP | Blinds Posted (20/20)";
-        statusLabel.setText("Your turn: Check, Bet 50, Fold, or click Run Auto-Hand.");
-        canvas.repaint();
     }
 
     private void toggleAutoHand() {
         if (autoTimer.isRunning()) {
             stopAutoHand();
         } else {
-            if (engine.isShowdownResolved()) {
-                startNewHand();
+            int target = (Integer) handsSpinner.getValue();
+            if (completedHands >= target) {
+                resetBatchStats();
+                dealFreshHand();
+            } else if (engine.isShowdownResolved()) {
+                dealFreshHand();
             }
-            autoHandButton.setText("Pause Auto-Hand");
+            autoHandButton.setText("Pause Auto-Sim");
             autoTimer.start();
         }
     }
 
     private void stopAutoHand() {
         autoTimer.stop();
-        autoHandButton.setText("Run Auto-Hand");
+        autoHandButton.setText("Run Auto-Sim");
     }
 
     private void performAutoStreet() {
+        int target = (Integer) handsSpinner.getValue();
         if (engine.isShowdownResolved()) {
-            stopAutoHand();
+            if (completedHands >= target) {
+                stopAutoHand();
+                showBatchSummary(target);
+                return;
+            }
+            dealFreshHand();
+            statusLabel.setText(String.format("Starting Hand %d/%d...", completedHands + 1, target));
+            canvas.repaint();
             return;
         }
+
         if (engine.getCurrentStage() == Stage.RIVER || engine.getCurrentStage() == Stage.SHOWDOWN) {
             finishShowdown();
-            stopAutoHand();
+            if (completedHands >= target) {
+                stopAutoHand();
+                showBatchSummary(target);
+            }
             return;
         }
+
         if (random.nextBoolean() && hero.getChips() >= 50 && bot.getChips() >= 50) {
             handleBet(50);
         } else {
             handleCheckOrAdvance();
         }
+    }
+
+    private void skipAllToResults() {
+        stopAutoHand();
+        int target = (Integer) handsSpinner.getValue();
+        if (completedHands >= target) {
+            resetBatchStats();
+            dealFreshHand();
+        }
+
+        while (completedHands < target) {
+            if (engine.isShowdownResolved()) {
+                dealFreshHand();
+            }
+            while (!engine.isShowdownResolved()) {
+                if (engine.getCurrentStage() == Stage.RIVER || engine.getCurrentStage() == Stage.SHOWDOWN) {
+                    finishShowdownSilent();
+                } else {
+                    if (random.nextBoolean() && hero.getChips() >= 50 && bot.getChips() >= 50) {
+                        engine.placeBet("You", 50);
+                        engine.placeBet("Bot", 50);
+                    }
+                    engine.advanceStage();
+                }
+            }
+        }
+
+        statusLabel.setText(String.format("Skipped to results: %d hands modeled (You: %d | Bot: %d | Splits: %d).",
+                completedHands, heroWins, botWins, splitPots));
+        canvas.repaint();
+        showBatchSummary(target);
     }
 
     private void handleCheckOrAdvance() {
@@ -192,13 +275,40 @@ public class PokerGuiPanel extends JPanel {
     }
 
     private void finishShowdown() {
+        String names = finishShowdownSilent();
+        statusLabel.setText(String.format("Hand %d complete. Winner(s): %s | Record: You %d - Bot %d (Splits %d)",
+                completedHands, names, heroWins, botWins, splitPots));
+        canvas.repaint();
+    }
+
+    private String finishShowdownSilent() {
         List<PokerPlayer> winners = engine.resolveShowdown();
         heroBankroll = hero.getChips();
         botBankroll = bot.getChips();
+        completedHands++;
+        if (winners.size() > 1) {
+            splitPots++;
+        } else if ("You".equals(winners.get(0).getId())) {
+            heroWins++;
+        } else {
+            botWins++;
+        }
         String names = String.join(", ", winners.stream().map(PokerPlayer::getId).toList());
         bannerText = "SHOWDOWN WINNER: " + names;
-        statusLabel.setText("Hand complete. Winner(s): " + names + ". Click New Hand for next deal.");
-        canvas.repaint();
+        return names;
+    }
+
+    private void showBatchSummary(int target) {
+        double heroRate = completedHands == 0 ? 0.0 : (heroWins * 100.0) / completedHands;
+        double botRate = completedHands == 0 ? 0.0 : (botWins * 100.0) / completedHands;
+        String summary = String.format(Locale.US,
+                "Texas Hold'em Simulation Summary (%d/%d hands)\n\n"
+                        + "Your Wins  : %d (%.1f%%)\n"
+                        + "Bot Wins   : %d (%.1f%%)\n"
+                        + "Split Pots : %d\n"
+                        + "Final Stacks -> You: %d | Bot: %d",
+                completedHands, target, heroWins, heroRate, botWins, botRate, splitPots, heroBankroll, botBankroll);
+        JOptionPane.showMessageDialog(this, summary, "Poker Batch Results", JOptionPane.INFORMATION_MESSAGE);
     }
 
     private void showEquityHint() {
@@ -232,7 +342,6 @@ public class PokerGuiPanel extends JPanel {
 
             int cx = getWidth() / 2;
 
-            // Bot Area (Top)
             g.setColor(Color.WHITE);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
             String botRank = engine.isShowdownResolved() ? evaluateIfPossible(bot) : "";
@@ -247,7 +356,6 @@ public class PokerGuiPanel extends JPanel {
                 }
             }
 
-            // Center Community Board & Pot Banner
             g.setColor(new Color(255, 213, 79));
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             g.drawString(bannerText + "   |   POT: " + engine.getPot(), cx - 220, 195);
@@ -263,7 +371,6 @@ public class PokerGuiPanel extends JPanel {
                 }
             }
 
-            // Hero Area (Bottom)
             g.setColor(Color.WHITE);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
             String heroRank = evaluateIfPossible(hero);
