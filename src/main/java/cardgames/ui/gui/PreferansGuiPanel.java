@@ -12,7 +12,11 @@ import cardgames.preferans.PreferansGameEngine.PreferansPlayer;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JSlider;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -28,11 +32,13 @@ import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 /**
  * Graphical 3-player Classic Preferans view supporting contract bidding,
- * visual widow discard, interactive trick-taking, and animated auto-deal playback.
+ * visual widow discard, interactive trick-taking, multi-deal animated playback,
+ * and instant skip-to-results mode.
  */
 public class PreferansGuiPanel extends JPanel {
 
@@ -46,8 +52,9 @@ public class PreferansGuiPanel extends JPanel {
     private final Random random = new Random();
     private final JComboBox<PreferansContract> contractBox = new JComboBox<>(CONTRACTS);
     private final JButton bidButton = new JButton("Confirm Bid");
-    private final JButton autoDealButton = new JButton("Run Auto-Deal");
-    private final JLabel statusLabel = new JLabel("Choose a contract or click Run Auto-Deal.");
+    private final JButton autoDealButton = new JButton("Run Auto-Sim");
+    private final JSpinner dealsSpinner = new JSpinner(new SpinnerNumberModel(20, 1, 1000, 5));
+    private final JLabel statusLabel = new JLabel("Choose a contract or run a simulation.");
     private final Timer autoTimer;
     private final Timer trickPauseTimer;
     private final PreferansCanvas canvas;
@@ -58,6 +65,7 @@ public class PreferansGuiPanel extends JPanel {
     private List<Card> twelveCardPool = new ArrayList<>();
     private boolean awaitingDiscard = false;
     private boolean trickPauseActive = false;
+    private boolean currentDealRecorded = false;
 
     private int trickLeader = 0;
     private int currentOffset = 0;
@@ -66,25 +74,45 @@ public class PreferansGuiPanel extends JPanel {
     private final Card[] tableCards = new Card[3];
     private String trickBanner = "Bidding Phase";
 
+    private int completedDeals = 0;
+    private int fulfilledContracts = 0;
+    private int totalDeclarerTricks = 0;
+    private int totalPoolPoints = 0;
+    private int totalMountainPoints = 0;
+
     public PreferansGuiPanel() {
         super(new BorderLayout());
         this.canvas = new PreferansCanvas();
-        this.autoTimer = new Timer(650, e -> performAutoStep());
-        this.trickPauseTimer = new Timer(850, e -> finishTrickPause());
+        this.autoTimer = new Timer(450, e -> performAutoStep());
+        this.trickPauseTimer = new Timer(750, e -> finishTrickPause());
         this.trickPauseTimer.setRepeats(false);
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newDealBtn = new JButton("New Deal");
+        JButton skipBtn = new JButton("Skip to Results");
+        JSlider speedSlider = new JSlider(40, 900, 450);
+        speedSlider.setInverted(true);
+        speedSlider.setToolTipText("Simulation Speed");
 
-        newDealBtn.addActionListener(e -> startNewDeal());
+        newDealBtn.addActionListener(e -> {
+            resetBatchStats();
+            startNewDeal();
+        });
         bidButton.addActionListener(e -> confirmManualBid());
         autoDealButton.addActionListener(e -> toggleAutoDeal());
+        skipBtn.addActionListener(e -> skipAllToResults());
+        speedSlider.addChangeListener(e -> autoTimer.setDelay(speedSlider.getValue()));
 
         controls.add(newDealBtn);
         controls.add(new JLabel("Contract:"));
         controls.add(contractBox);
         controls.add(bidButton);
+        controls.add(new JLabel("Deals:"));
+        controls.add(dealsSpinner);
         controls.add(autoDealButton);
+        controls.add(skipBtn);
+        controls.add(new JLabel("Speed:"));
+        controls.add(speedSlider);
 
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT));
         footer.add(statusLabel);
@@ -96,8 +124,23 @@ public class PreferansGuiPanel extends JPanel {
         startNewDeal();
     }
 
+    private void resetBatchStats() {
+        completedDeals = 0;
+        fulfilledContracts = 0;
+        totalDeclarerTricks = 0;
+        totalPoolPoints = 0;
+        totalMountainPoints = 0;
+    }
+
     private void startNewDeal() {
         stopTimers();
+        dealFreshTable();
+        trickBanner = "Bidding Phase — Select a contract or Run Auto-Sim";
+        statusLabel.setText("10 cards dealt to each player + 2-card Widow.");
+        canvas.repaint();
+    }
+
+    private void dealFreshTable() {
         Deck deck = Deck.createPreferans32Deck();
         deck.shuffle(random);
         players = List.of(
@@ -112,6 +155,7 @@ public class PreferansGuiPanel extends JPanel {
         twelveCardPool.clear();
         awaitingDiscard = false;
         trickPauseActive = false;
+        currentDealRecorded = false;
         trickLeader = 0;
         currentOffset = 0;
         currentLedSuit = null;
@@ -119,27 +163,29 @@ public class PreferansGuiPanel extends JPanel {
 
         bidButton.setEnabled(true);
         contractBox.setEnabled(true);
-        trickBanner = "Bidding Phase — Select a contract or Run Auto-Deal";
-        statusLabel.setText("10 cards dealt to each player + 2-card Widow.");
-        canvas.repaint();
     }
 
     private void stopTimers() {
         autoTimer.stop();
         trickPauseTimer.stop();
-        autoDealButton.setText("Run Auto-Deal");
+        trickPauseActive = false;
+        autoDealButton.setText("Run Auto-Sim");
     }
 
     private void toggleAutoDeal() {
         if (autoTimer.isRunning()) {
             stopTimers();
         } else {
-            if (engine.getTricksPlayed() == 10) {
-                startNewDeal();
+            int target = (Integer) dealsSpinner.getValue();
+            if (completedDeals >= target) {
+                resetBatchStats();
+                dealFreshTable();
+            } else if (currentDealRecorded) {
+                dealFreshTable();
             }
             trickPauseTimer.stop();
             trickPauseActive = false;
-            autoDealButton.setText("Pause Auto-Deal");
+            autoDealButton.setText("Pause Auto-Sim");
             autoTimer.start();
         }
     }
@@ -165,65 +211,154 @@ public class PreferansGuiPanel extends JPanel {
     }
 
     private void performAutoStep() {
+        int target = (Integer) dealsSpinner.getValue();
+        if (currentDealRecorded) {
+            if (completedDeals >= target) {
+                stopTimers();
+                showBatchSummary(target);
+                return;
+            }
+            dealFreshTable();
+            trickBanner = String.format("Deal %d/%d — Starting Bidding", completedDeals + 1, target);
+            canvas.repaint();
+            return;
+        }
+
         if (engine.getHighestContract() == null) {
             PreferansContract chosen = (PreferansContract) contractBox.getSelectedItem();
             engine.submitBid(0, chosen);
             bidButton.setEnabled(false);
             contractBox.setEnabled(false);
-            trickBanner = "Auto Bid: " + chosen + " (Widow ready)";
+            trickBanner = String.format("Deal %d/%d — Auto Bid: %s", completedDeals + 1, target, chosen);
             statusLabel.setText("Declarer won bid " + chosen + ".");
             canvas.repaint();
             return;
         }
         if (!engine.getWidow().isEmpty()) {
-            Suit trump = engine.getHighestContract().getTrumpSuit();
-            List<Card> pool = new ArrayList<>(players.get(0).getHand().getCards());
-            pool.addAll(engine.getWidow());
-            pool.sort(Comparator
-                    .comparing((Card c) -> c.suit() == trump ? 1 : 0)
-                    .thenComparingInt(c -> c.rank().getNumericValue()));
-            engine.claimWidowAndDiscard(pool.get(0), pool.get(1));
-            players.get(0).getHand().sort();
-            awaitingDiscard = false;
-            trickBanner = "Widow exchanged. Starting Trick 1/10.";
-            statusLabel.setText("Discarded " + pool.get(0) + " and " + pool.get(1) + ".");
+            autoDiscardWidow();
+            trickBanner = String.format("Deal %d/%d — Widow exchanged. Trick 1/10.", completedDeals + 1, target);
             canvas.repaint();
             return;
         }
-        if (engine.getTricksPlayed() >= 10) {
-            stopTimers();
-            return;
-        }
 
-        // Play an entire trick in one animated step
-        clearTableCards();
-        Suit trump = engine.getHighestContract().getTrumpSuit();
-        Suit led = null;
-        Card[] played = new Card[3];
-        for (int offset = 0; offset < 3; offset++) {
-            int pIdx = (trickLeader + offset) % 3;
-            Hand hand = players.get(pIdx).getHand();
-            Card chosen = chooseHeuristicCard(hand, led, trump);
-            played[offset] = chosen;
-            tableCards[pIdx] = chosen;
-            if (offset == 0) {
-                led = chosen.suit();
-            }
-        }
-        trickLeader = engine.playTrick(trickLeader, played[0], played[1], played[2]);
-        currentOffset = 0;
-        currentLedSuit = null;
-
+        playOneAutoTrick();
         if (engine.getTricksPlayed() == 10) {
-            engine.scoreDeal();
-            stopTimers();
-            trickBanner = "DEAL COMPLETE — Final Pool / Mountain / Whist Scores Below";
-            statusLabel.setText("All 10 tricks scored! Click New Deal to play again.");
+            finalizeCurrentDeal();
+            if (completedDeals >= target) {
+                stopTimers();
+                trickBanner = "BATCH COMPLETE — Final Pool / Mountain / Whist Scores";
+                statusLabel.setText(String.format("Modeled %d deals (%d contracts fulfilled).", completedDeals, fulfilledContracts));
+                canvas.repaint();
+                showBatchSummary(target);
+                return;
+            }
+            trickBanner = String.format("Deal %d/%d Complete — Preparing next deal...", completedDeals, target);
         } else {
-            trickBanner = "Trick " + engine.getTricksPlayed() + "/10 won by " + players.get(trickLeader).getId();
-            statusLabel.setText("Next leader: " + players.get(trickLeader).getId());
+            trickBanner = String.format("Deal %d/%d — Trick %d/10 won by %s",
+                    completedDeals + 1, target, engine.getTricksPlayed(), players.get(trickLeader).getId());
         }
         canvas.repaint();
+    }
+
+    private void skipAllToResults() {
+        stopTimers();
+        int target = (Integer) dealsSpinner.getValue();
+        if (completedDeals >= target) {
+            resetBatchStats();
+            dealFreshTable();
+        }
+
+        while (completedDeals < target) {
+            if (currentDealRecorded) {
+                dealFreshTable();
+            }
+            if (engine.getHighestContract() == null) {
+                engine.submitBid(0, (PreferansContract) contractBox.getSelectedItem());
+                bidButton.setEnabled(false);
+                contractBox.setEnabled(false);
+            }
+            if (!engine.getWidow().isEmpty()) {
+                autoDiscardWidow();
+            }
+            while (engine.getTricksPlayed() < 10) {
+                playOneAutoTrick();
+            }
+            finalizeCurrentDeal();
+        }
+
+        trickBanner = "SKIPPED TO RESULTS — " + completedDeals + " Deals Modeled";
+        statusLabel.setText(String.format("Modeled %d deals (%d contracts made).", completedDeals, fulfilledContracts));
+        canvas.repaint();
+        showBatchSummary(target);
+    }
+
+    private void autoDiscardWidow() {
+        Suit trump = engine.getHighestContract().getTrumpSuit();
+        List<Card> pool = new ArrayList<>(players.get(0).getHand().getCards());
+        pool.addAll(engine.getWidow());
+        pool.sort(Comparator
+                .comparing((Card c) -> c.suit() == trump ? 1 : 0)
+                .thenComparingInt(c -> c.rank().getNumericValue()));
+        engine.claimWidowAndDiscard(pool.get(0), pool.get(1));
+        players.get(0).getHand().sort();
+        awaitingDiscard = false;
+        discardSelection.clear();
+    }
+
+    private void playOneAutoTrick() {
+        Suit trump = engine.getHighestContract().getTrumpSuit();
+        if (currentOffset == 0) {
+            clearTableCards();
+            currentLedSuit = null;
+        }
+        while (currentOffset < 3) {
+            int pIdx = (trickLeader + currentOffset) % 3;
+            Hand hand = players.get(pIdx).getHand();
+            Card chosen = chooseHeuristicCard(hand, currentLedSuit, trump);
+            pendingPlayed[currentOffset] = chosen;
+            tableCards[pIdx] = chosen;
+            if (currentOffset == 0) {
+                currentLedSuit = chosen.suit();
+            }
+            currentOffset++;
+        }
+        trickLeader = engine.playTrick(trickLeader, pendingPlayed[0], pendingPlayed[1], pendingPlayed[2]);
+        currentOffset = 0;
+        currentLedSuit = null;
+    }
+
+    private void finalizeCurrentDeal() {
+        if (currentDealRecorded) {
+            return;
+        }
+        engine.scoreDeal();
+        currentDealRecorded = true;
+        completedDeals++;
+        PreferansPlayer declarer = players.get(0);
+        PreferansContract contract = engine.getHighestContract();
+        int tricks = declarer.getTricksWon();
+        totalDeclarerTricks += tricks;
+        totalPoolPoints += declarer.getPoolPoints();
+        totalMountainPoints += declarer.getMountainPoints();
+        boolean made = contract.isMisere() ? (tricks == 0) : (tricks >= contract.getRequiredTricks());
+        if (made) {
+            fulfilledContracts++;
+        }
+    }
+
+    private void showBatchSummary(int target) {
+        double successRate = completedDeals == 0 ? 0.0 : (fulfilledContracts * 100.0) / completedDeals;
+        double avgTricks = completedDeals == 0 ? 0.0 : (double) totalDeclarerTricks / completedDeals;
+        String summary = String.format(Locale.US,
+                "Classic Preferans Simulation Summary (%d/%d deals)\n\n"
+                        + "Contract Tested       : %s\n"
+                        + "Contracts Fulfilled   : %d (%.1f%%)\n"
+                        + "Avg Declarer Tricks   : %.2f / 10\n"
+                        + "Cumulative Pool Pts   : %d\n"
+                        + "Cumulative Mountain   : %d",
+                completedDeals, target, contractBox.getSelectedItem(),
+                fulfilledContracts, successRate, avgTricks, totalPoolPoints, totalMountainPoints);
+        JOptionPane.showMessageDialog(this, summary, "Preferans Batch Results", JOptionPane.INFORMATION_MESSAGE);
     }
 
     private void advanceBotsBeforeHuman() {
@@ -260,7 +395,6 @@ public class PreferansGuiPanel extends JPanel {
         }
         currentOffset++;
 
-        // Remaining bots finish the trick
         while (currentOffset < 3) {
             int pIdx = (trickLeader + currentOffset) % 3;
             Hand botHand = players.get(pIdx).getHand();
@@ -282,7 +416,7 @@ public class PreferansGuiPanel extends JPanel {
     private void finishTrickPause() {
         trickPauseActive = false;
         if (engine.getTricksPlayed() == 10) {
-            engine.scoreDeal();
+            finalizeCurrentDeal();
             trickBanner = "DEAL COMPLETE — Final Scores Updated";
             statusLabel.setText("Deal scored! Click New Deal to start another round.");
             canvas.repaint();
@@ -384,12 +518,10 @@ public class PreferansGuiPanel extends JPanel {
             int w = getWidth();
             int cx = w / 2;
 
-            // Header Banner
             g.setColor(new Color(255, 213, 79));
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
             g.drawString(trickBanner, 28, 30);
 
-            // Scoreboard (Top-Right)
             g.setColor(Color.WHITE);
             g.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
             int sbX = Math.max(420, w - 340);
@@ -402,7 +534,6 @@ public class PreferansGuiPanel extends JPanel {
                 g.drawString(row, sbX, 42 + i * 16);
             }
 
-            // West Bot (Left) & East Bot (Right)
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 14));
             g.drawString("West Bot (" + players.get(2).getHand().size() + ")", 30, 120);
             if (players.get(2).getHand().size() > 0) {
@@ -414,7 +545,6 @@ public class PreferansGuiPanel extends JPanel {
                 CardRenderer.drawCardBack(g, w - 125, 132);
             }
 
-            // Center Trick Slots or Widow Display
             if (!engine.getWidow().isEmpty()) {
                 g.setColor(Color.WHITE);
                 g.drawString("Widow (Talon)", cx - 48, 118);
@@ -427,15 +557,11 @@ public class PreferansGuiPanel extends JPanel {
                     }
                 }
             } else {
-                // West trick card
                 drawSeatTrickSlot(g, tableCards[2], cx - 130, 132, "WEST");
-                // East trick card
                 drawSeatTrickSlot(g, tableCards[1], cx + 58, 132, "EAST");
-                // Human trick card
                 drawSeatTrickSlot(g, tableCards[0], cx - 36, 200, "YOU");
             }
 
-            // Human Hand (Bottom)
             List<Card> displayed = awaitingDiscard ? twelveCardPool : players.get(0).getHand().getCards();
             int spacing = Math.min(76, Math.max(48, (w - 120) / Math.max(1, displayed.size())));
             int totalW = displayed.isEmpty() ? 0 : (displayed.size() - 1) * spacing + CardRenderer.CARD_W;
