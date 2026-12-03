@@ -7,6 +7,7 @@ import cardgames.core.domain.Suit;
 import cardgames.core.exception.GameStateException;
 import cardgames.solitaire.KlondikeGame;
 import cardgames.solitaire.KlondikeGame.TableauPile;
+import cardgames.ui.gui.CardAnimationManager.FlightSpec;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -26,6 +27,7 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -33,7 +35,7 @@ import java.util.Random;
 
 /**
  * Graphical Klondike Solitaire view with click-to-move manual play,
- * multi-game animated auto-simulation, and instant skip-to-results mode.
+ * smooth card-sliding animations, multi-game auto-simulation, and skip-to-results.
  */
 public class SolitaireGuiPanel extends JPanel {
 
@@ -56,6 +58,7 @@ public class SolitaireGuiPanel extends JPanel {
     private final JSpinner gamesSpinner = new JSpinner(new SpinnerNumberModel(10, 1, 1000, 1));
     private final Timer autoTimer;
     private final BoardCanvas canvas;
+    private final CardAnimationManager animManager;
 
     private KlondikeGame game;
     private boolean wasteSelected = false;
@@ -73,13 +76,14 @@ public class SolitaireGuiPanel extends JPanel {
     public SolitaireGuiPanel() {
         super(new BorderLayout());
         this.canvas = new BoardCanvas();
-        this.autoTimer = new Timer(250, e -> performAutoStep());
+        this.animManager = new CardAnimationManager(canvas);
+        this.autoTimer = new Timer(280, e -> performAutoStep());
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton newDealBtn = new JButton("New Deal");
         JButton stepBtn = new JButton("Step 1 Move");
         JButton skipBtn = new JButton("Skip to Results");
-        JSlider speedSlider = new JSlider(30, 800, 250);
+        JSlider speedSlider = new JSlider(60, 800, 280);
         speedSlider.setInverted(true);
         speedSlider.setToolTipText("Simulation Speed");
 
@@ -114,6 +118,10 @@ public class SolitaireGuiPanel extends JPanel {
         startNewDeal();
     }
 
+    private int currentAnimDurationMs() {
+        return Math.min(220, Math.max(70, autoTimer.getDelay() - 40));
+    }
+
     private void resetBatchCounters() {
         completedGames = 0;
         batchWins = 0;
@@ -123,6 +131,7 @@ public class SolitaireGuiPanel extends JPanel {
 
     private void startNewDeal() {
         stopAutoPlay();
+        animManager.cancelAll();
         dealFreshBoard();
         updateStatus("New Klondike deal ready.");
         canvas.repaint();
@@ -159,12 +168,15 @@ public class SolitaireGuiPanel extends JPanel {
     }
 
     private void performSingleMoveOnly() {
+        if (animManager.isAnimating()) {
+            return;
+        }
         if (game.isGameWon()) {
             updateStatus("Game already won.");
             canvas.repaint();
             return;
         }
-        String moveDesc = executeGreedyStep();
+        String moveDesc = executeGreedyStep(true);
         if (moveDesc == null) {
             updateStatus("No productive moves remaining.");
         } else {
@@ -175,6 +187,9 @@ public class SolitaireGuiPanel extends JPanel {
     }
 
     private void performAutoStep() {
+        if (animManager.isAnimating()) {
+            return;
+        }
         int target = (Integer) gamesSpinner.getValue();
         if (currentGameRecorded) {
             if (completedGames >= target) {
@@ -191,7 +206,7 @@ public class SolitaireGuiPanel extends JPanel {
             return;
         }
 
-        String moveDesc = executeGreedyStep();
+        String moveDesc = executeGreedyStep(true);
         if (moveDesc == null) {
             recordCurrentGame();
             finishOrContinueBatch(target);
@@ -216,6 +231,7 @@ public class SolitaireGuiPanel extends JPanel {
 
     private void skipAllToResults() {
         stopAutoPlay();
+        animManager.cancelAll();
         int target = (Integer) gamesSpinner.getValue();
         if (completedGames >= target) {
             resetBatchCounters();
@@ -227,7 +243,7 @@ public class SolitaireGuiPanel extends JPanel {
                 dealFreshBoard();
             }
             while (!game.isGameWon() && currentGameSteps < MAX_AUTO_STEPS_PER_GAME) {
-                if (executeGreedyStep() == null) {
+                if (executeGreedyStep(false) == null) {
                     break;
                 }
                 currentGameSteps++;
@@ -267,12 +283,12 @@ public class SolitaireGuiPanel extends JPanel {
         JOptionPane.showMessageDialog(this, summary, "Solitaire Batch Results", JOptionPane.INFORMATION_MESSAGE);
     }
 
-    private String executeGreedyStep() {
+    private String executeGreedyStep(boolean animate) {
         for (int col = 0; col < 7; col++) {
             TableauPile pile = game.getTableau().get(col);
             if (!pile.isEmpty() && game.canMoveToFoundation(pile.topCard())) {
                 Card moved = pile.topCard();
-                game.moveTableauToFoundation(col);
+                performTableauToFoundation(col, animate);
                 consecutiveStockDraws = 0;
                 return "Moved " + moved + " from Col " + (col + 1) + " to Foundation.";
             }
@@ -280,7 +296,7 @@ public class SolitaireGuiPanel extends JPanel {
         Optional<Card> wasteTop = game.peekWaste();
         if (wasteTop.isPresent() && game.canMoveToFoundation(wasteTop.get())) {
             Card moved = wasteTop.get();
-            game.moveWasteToFoundation();
+            performWasteToFoundation(animate);
             consecutiveStockDraws = 0;
             return "Moved " + moved + " from Waste to Foundation.";
         }
@@ -294,7 +310,7 @@ public class SolitaireGuiPanel extends JPanel {
                 for (int dst = 0; dst < 7; dst++) {
                     if (src != dst && game.canMoveToTableau(leading, dst)) {
                         int count = pile.getFaceUp().size();
-                        game.moveTableauToTableau(src, count, dst);
+                        performTableauToTableau(src, count, dst, animate);
                         consecutiveStockDraws = 0;
                         return "Moved " + count + " card(s) led by " + leading + " (Col " + (src + 1) + " -> " + (dst + 1) + ").";
                     }
@@ -305,7 +321,7 @@ public class SolitaireGuiPanel extends JPanel {
             for (int dst = 0; dst < 7; dst++) {
                 if (game.canMoveToTableau(wasteTop.get(), dst)) {
                     Card moved = wasteTop.get();
-                    game.moveWasteToTableau(dst);
+                    performWasteToTableau(dst, animate);
                     consecutiveStockDraws = 0;
                     return "Moved " + moved + " from Waste to Col " + (dst + 1) + ".";
                 }
@@ -316,11 +332,109 @@ public class SolitaireGuiPanel extends JPanel {
             if (consecutiveStockDraws >= cycleLimit) {
                 return null;
             }
-            game.drawFromStock();
+            performDrawFromStock(animate);
             consecutiveStockDraws++;
             return "Cycled Stock / Waste.";
         }
         return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Animated Move Wrappers
+    // -------------------------------------------------------------------------
+
+    private void performDrawFromStock(boolean animate) {
+        boolean drewCard = !game.isStockEmpty();
+        game.drawFromStock();
+        if (animate && drewCard && game.peekWaste().isPresent()) {
+            animManager.animateCard(
+                    game.peekWaste().get(), false,
+                    new Point(START_X, TOP_Y),
+                    new Point(START_X + COL_STEP_X, TOP_Y),
+                    currentAnimDurationMs());
+        }
+    }
+
+    private void performWasteToFoundation(boolean animate) {
+        Card moving = game.peekWaste().orElseThrow(() -> new GameStateException("Waste pile is empty."));
+        Point to = getFoundationPoint(moving.suit());
+        game.moveWasteToFoundation();
+        if (animate) {
+            animManager.animateCard(moving, false, new Point(START_X + COL_STEP_X, TOP_Y), to, currentAnimDurationMs());
+        }
+    }
+
+    private void performWasteToTableau(int targetCol, boolean animate) {
+        Card moving = game.peekWaste().orElseThrow(() -> new GameStateException("Waste pile is empty."));
+        Point to = getNextTableauCardPoint(targetCol);
+        game.moveWasteToTableau(targetCol);
+        if (animate) {
+            animManager.animateCard(moving, false, new Point(START_X + COL_STEP_X, TOP_Y), to, currentAnimDurationMs());
+        }
+    }
+
+    private void performTableauToFoundation(int sourceCol, boolean animate) {
+        TableauPile pile = game.getTableau().get(sourceCol);
+        Card moving = pile.topCard();
+        Point from = getTableauCardPoint(sourceCol, pile.getFaceUp().size() - 1);
+        Point to = getFoundationPoint(moving.suit());
+        game.moveTableauToFoundation(sourceCol);
+        if (animate) {
+            animManager.animateCard(moving, false, from, to, currentAnimDurationMs());
+        }
+    }
+
+    private void performTableauToTableau(int sourceCol, int count, int targetCol, boolean animate) {
+        TableauPile srcPile = game.getTableau().get(sourceCol);
+        List<Card> faceUp = srcPile.getFaceUp();
+        int startIdx = faceUp.size() - count;
+        List<Card> movingCards = (count > 0 && count <= faceUp.size())
+                ? new ArrayList<>(faceUp.subList(startIdx, faceUp.size()))
+                : List.of();
+
+        Point dstStart = getNextTableauCardPoint(targetCol);
+        List<Point> srcPoints = new ArrayList<>(movingCards.size());
+        for (int i = 0; i < movingCards.size(); i++) {
+            srcPoints.add(getTableauCardPoint(sourceCol, startIdx + i));
+        }
+
+        game.moveTableauToTableau(sourceCol, count, targetCol);
+
+        if (animate && !movingCards.isEmpty()) {
+            List<FlightSpec> flights = new ArrayList<>(movingCards.size());
+            for (int i = 0; i < movingCards.size(); i++) {
+                Point to = new Point(dstStart.x, dstStart.y + i * FACE_UP_OFFSET);
+                flights.add(new FlightSpec(movingCards.get(i), false, srcPoints.get(i), to, 0));
+            }
+            animManager.animateBatch(flights, currentAnimDurationMs());
+        }
+    }
+
+    private Point getFoundationPoint(Suit suit) {
+        Suit[] suits = Suit.values();
+        for (int i = 0; i < suits.length; i++) {
+            if (suits[i] == suit) {
+                return new Point(START_X + (3 + i) * COL_STEP_X, TOP_Y);
+            }
+        }
+        return new Point(START_X + 3 * COL_STEP_X, TOP_Y);
+    }
+
+    private Point getTableauCardPoint(int col, int faceUpIdx) {
+        TableauPile pile = game.getTableau().get(col);
+        int x = START_X + col * COL_STEP_X;
+        int y = TABLEAU_Y + pile.getFaceDownCount() * FACE_DOWN_OFFSET + faceUpIdx * FACE_UP_OFFSET;
+        return new Point(x, y);
+    }
+
+    private Point getNextTableauCardPoint(int col) {
+        TableauPile pile = game.getTableau().get(col);
+        int x = START_X + col * COL_STEP_X;
+        if (pile.isEmpty()) {
+            return new Point(x, TABLEAU_Y);
+        }
+        int y = TABLEAU_Y + pile.getFaceDownCount() * FACE_DOWN_OFFSET + pile.getFaceUp().size() * FACE_UP_OFFSET;
+        return new Point(x, y);
     }
 
     private void clearSelection() {
@@ -348,6 +462,15 @@ public class SolitaireGuiPanel extends JPanel {
         return new Card(Rank.KING, suit);
     }
 
+    private Card resolveFoundationCardBelow(Card card) {
+        for (int i = 1; i < SOLITAIRE_ORDER.length; i++) {
+            if (SOLITAIRE_ORDER[i] == card.rank()) {
+                return new Card(SOLITAIRE_ORDER[i - 1], card.suit());
+            }
+        }
+        return null;
+    }
+
     private class BoardCanvas extends JPanel {
 
         BoardCanvas() {
@@ -356,7 +479,9 @@ public class SolitaireGuiPanel extends JPanel {
                 @Override
                 public void mouseClicked(MouseEvent e) {
                     stopAutoPlay();
-                    handleCanvasClick(e.getPoint());
+                    if (!animManager.isAnimating()) {
+                        handleCanvasClick(e.getPoint());
+                    }
                 }
             });
         }
@@ -365,7 +490,7 @@ public class SolitaireGuiPanel extends JPanel {
             try {
                 Rectangle stockRect = new Rectangle(START_X, TOP_Y, CardRenderer.CARD_W, CardRenderer.CARD_H);
                 if (stockRect.contains(p)) {
-                    game.drawFromStock();
+                    performDrawFromStock(true);
                     clearSelection();
                     updateStatus("Drew from Stock.");
                     repaint();
@@ -378,7 +503,7 @@ public class SolitaireGuiPanel extends JPanel {
                         return;
                     }
                     if (wasteSelected && game.canMoveToFoundation(game.peekWaste().orElseThrow())) {
-                        game.moveWasteToFoundation();
+                        performWasteToFoundation(true);
                         clearSelection();
                         updateStatus("Moved Waste card to Foundation.");
                     } else {
@@ -394,11 +519,11 @@ public class SolitaireGuiPanel extends JPanel {
                     Rectangle fRect = new Rectangle(START_X + (3 + f) * COL_STEP_X, TOP_Y, CardRenderer.CARD_W, CardRenderer.CARD_H);
                     if (fRect.contains(p)) {
                         if (wasteSelected) {
-                            game.moveWasteToFoundation();
+                            performWasteToFoundation(true);
                             clearSelection();
                             updateStatus("Moved Waste card to Foundation.");
                         } else if (selectedCol != -1) {
-                            game.moveTableauToFoundation(selectedCol);
+                            performTableauToFoundation(selectedCol, true);
                             clearSelection();
                             updateStatus("Moved Tableau card to Foundation.");
                         }
@@ -415,7 +540,7 @@ public class SolitaireGuiPanel extends JPanel {
                     }
                     TableauPile pile = tableau.get(col);
                     if (wasteSelected) {
-                        game.moveWasteToTableau(col);
+                        performWasteToTableau(col, true);
                         clearSelection();
                         updateStatus("Moved Waste card to Col " + (col + 1) + ".");
                         repaint();
@@ -427,7 +552,7 @@ public class SolitaireGuiPanel extends JPanel {
                             updateStatus("Selection cleared.");
                         } else {
                             int count = tableau.get(selectedCol).getFaceUp().size() - selectedFaceUpIdx;
-                            game.moveTableauToTableau(selectedCol, count, col);
+                            performTableauToTableau(selectedCol, count, col, true);
                             clearSelection();
                             updateStatus("Moved stack to Col " + (col + 1) + ".");
                         }
@@ -472,7 +597,7 @@ public class SolitaireGuiPanel extends JPanel {
             }
 
             Optional<Card> wasteTop = game.peekWaste();
-            if (wasteTop.isPresent()) {
+            if (wasteTop.isPresent() && !animManager.isCardInFlight(wasteTop.get())) {
                 CardRenderer.drawCard(g, wasteTop.get(), START_X + COL_STEP_X, TOP_Y, wasteSelected, false);
             } else {
                 CardRenderer.drawEmptySlot(g, START_X + COL_STEP_X, TOP_Y, "WASTE", false);
@@ -482,6 +607,9 @@ public class SolitaireGuiPanel extends JPanel {
             for (int f = 0; f < suits.length; f++) {
                 int fx = START_X + (3 + f) * COL_STEP_X;
                 Card top = resolveFoundationTopCard(suits[f]);
+                if (top != null && animManager.isCardInFlight(top)) {
+                    top = resolveFoundationCardBelow(top);
+                }
                 if (top != null) {
                     CardRenderer.drawCard(g, top, fx, TOP_Y, false, false);
                 } else {
@@ -504,11 +632,16 @@ public class SolitaireGuiPanel extends JPanel {
                 }
                 List<Card> faceUp = pile.getFaceUp();
                 for (int i = 0; i < faceUp.size(); i++) {
-                    boolean sel = (col == selectedCol && i >= selectedFaceUpIdx);
-                    CardRenderer.drawCard(g, faceUp.get(i), colX, y, sel, false);
+                    Card card = faceUp.get(i);
+                    if (!animManager.isCardInFlight(card)) {
+                        boolean sel = (col == selectedCol && i >= selectedFaceUpIdx);
+                        CardRenderer.drawCard(g, card, colX, y, sel, false);
+                    }
                     y += FACE_UP_OFFSET;
                 }
             }
+
+            animManager.drawActive(g);
         }
     }
 }
