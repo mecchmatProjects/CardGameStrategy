@@ -98,7 +98,7 @@ public class SolitaireAnalyzer {
         details.put("SimulatedWinRate", winRate);
 
         return new GameMetrics(
-                GameFamily.PATIENCE_SOLITAIRE,
+                GameFamily.SOLITAIRE,
                 avgBranching,
                 avgVisibility,
                 avgDepth,
